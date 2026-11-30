@@ -190,6 +190,7 @@ abstract class OtlpGrpcExporter implements Exporter {
         unset($batch);
         $request = $this->prepareRequest($payload->message);
         $cancellation = $this->cancellation($cancellation);
+        $cancellation = Cancellations::withTimeout($this->timeout, $cancellation);
 
         unset($payload);
         assert($this->semaphore->availablePermits($this->maxConcurrency), 'Export() should not be be called concurrently with other Export calls for the same exporter instance.');
@@ -372,7 +373,7 @@ abstract class OtlpGrpcExporter implements Exporter {
         for ($retries = 0;;) {
             $response = null;
             try {
-                $response = $this->client->request(clone $r, Cancellations::withTimeout($this->timeout, $c));
+                $response = $this->client->request(clone $r, $c);
                 $trailers = $response->getTrailers()->await($c);
 
                 $status = $trailers->hasHeader('grpc-status')
