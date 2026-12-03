@@ -318,7 +318,7 @@ abstract class OtlpHttpExporter implements Exporter {
                 }
 
                 $e = new HttpException($response->getReason(), $response->getStatus());
-                if ($response->getStatus() >= 400 && $response->getStatus() < 600 && !in_array($response->getStatus(), [429, 502, 503, 504], true)) {
+                if ($response->getStatus() >= 400 && $response->getStatus() < 600 && !in_array($response->getStatus(), [408, 429, 502, 503, 504], true)) {
                     throw $e;
                 }
                 $this->logger->info('Retryable HTTP status during export {exception}', ['exception' => $e, 'status' => $response->getStatus(), 'retry' => $retries]);
