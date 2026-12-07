@@ -134,6 +134,9 @@ abstract class OtlpGrpcExporter implements Exporter {
         string $type,
         string $name,
     ) {
+        if ($compression !== null && $compression !== 'gzip') {
+            throw new InvalidArgumentException(sprintf('Compression ("%s") must be "gzip" or null', $compression));
+        }
         if ($timeout < 0) {
             throw new InvalidArgumentException(sprintf('Timeout (%s) must be greater than or equal to zero', $timeout));
         }
