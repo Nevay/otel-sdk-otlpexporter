@@ -303,6 +303,10 @@ abstract class OtlpHttpExporter implements Exporter {
     }
 
     /**
+     * `maxRetries: 0` counts no attempts, so the counter never reaches zero. What bounds them is the
+     * OTLP Exporter specification's §Retry requirement: {@see self::export()} creates the export-timeout
+     * cancellation once and passes that one cancellation to every attempt and to `delay()`.
+     *
      * @throws HttpException
      */
     private function sendRequest(Request $request, Cancellation $cancellation): Response {

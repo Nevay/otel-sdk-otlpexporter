@@ -344,7 +344,8 @@ abstract class OtlpGrpcExporter implements Exporter {
         $request->setProtocolVersions(['2']);
         $request->setHeader('user-agent', self::userAgent());
         $request->setHeader('content-type', 'application/grpc+proto');
-        if ($this->compression === 'gzip' && extension_loaded('zlib')) {
+        $compressed = $this->compression === 'gzip' && extension_loaded('zlib');
+        if ($compressed) {
             $payload = \gzencode($payload);
             $request->setHeader('grpc-encoding', 'gzip');
             $request->setHeader('grpc-accept-encoding', 'gzip');
@@ -353,7 +354,7 @@ abstract class OtlpGrpcExporter implements Exporter {
             $request->addHeader($header, $value);
         }
 
-        $prefix = pack('CN', +$request->hasHeader('grpc-encoding'), strlen($payload));
+        $prefix = pack('CN', +$compressed, strlen($payload));
         $request->setBody($prefix . $payload);
         $request->setAttribute('url.template', $this->endpoint->getPath());
 
@@ -365,6 +366,10 @@ abstract class OtlpGrpcExporter implements Exporter {
     }
 
     /**
+     * `maxRetries: 0` counts no attempts, so the counter never reaches zero. What bounds them is the
+     * OTLP Exporter specification's §Retry requirement: {@see self::export()} creates the export-timeout
+     * cancellation once and passes that one cancellation to every attempt and to `delay()`.
+     *
      * @throws HttpException
      */
     private function sendRequest(Request $request, Cancellation $cancellation): Response {
