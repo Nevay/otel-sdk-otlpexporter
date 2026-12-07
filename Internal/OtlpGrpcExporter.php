@@ -38,12 +38,15 @@ use function array_key_last;
 use function assert;
 use function extension_loaded;
 use function hrtime;
+use function implode;
+use function in_array;
 use function max;
 use function mt_rand;
 use function pack;
 use function preg_replace;
 use function sprintf;
 use function strlen;
+use function strtolower;
 use function strtotime;
 use function strtoupper;
 use function substr;
@@ -61,6 +64,25 @@ use const PHP_INT_MAX;
  * @implements Exporter<T>
  */
 abstract class OtlpGrpcExporter implements Exporter {
+
+    /**
+     * Headers the exporter takes over from the caller's `headers` option: `content-type`,
+     * `user-agent`, and the `grpc-encoding`, `grpc-accept-encoding` and `grpc-timeout` of a call.
+     * No OTLP text names any header as non-overridable - the `Headers` option is unqualified - so
+     * this list is our own policy, justified by the wire format alone: the Content-Type MUST match
+     * the encoded payload, the gRFC Call-Definition fields are single-valued, and a name starting
+     * with `grpc-` is reserved for the transport and not to be used as Custom-Metadata. The
+     * `grpc-timeout` is owned but never sent, because the deadline is enforced by cancelling the call.
+     *
+     * @var list<string>
+     */
+    private const OWNED_HEADERS = [
+        'content-type',
+        'grpc-accept-encoding',
+        'grpc-encoding',
+        'grpc-timeout',
+        'user-agent',
+    ];
 
     private readonly HttpClient $client;
     private readonly UriInterface $endpoint;
@@ -135,7 +157,7 @@ abstract class OtlpGrpcExporter implements Exporter {
         $this->client = $client;
         $this->endpoint = $endpoint;
         $this->compression = $compression;
-        $this->headers = $headers;
+        $this->headers = self::withoutOwnedHeaders($headers, $logger);
         $this->timeout = $timeout;
         $this->retryDelay = $retryDelay;
         $this->maxRetries = $maxRetries;
@@ -336,6 +358,42 @@ abstract class OtlpGrpcExporter implements Exporter {
         return $payload;
     }
 
+    /**
+     * Drops the caller's {@see self::OWNED_HEADERS} and warns about them instead of throwing, so an
+     * existing `OTEL_EXPORTER_OTLP_HEADERS` keeps working. A caller that names one field under two
+     * spellings is reported once, and the last one wins.
+     */
+    private static function withoutOwnedHeaders(array $headers, LoggerInterface $logger): array
+    {
+        $owned = [];
+        $spelling = [];
+
+        foreach ($headers as $header => $value) {
+            $name = strtolower((string) $header);
+            if (in_array($name, self::OWNED_HEADERS, true)) {
+                $owned[] = $header;
+                unset($headers[$header]);
+
+                continue;
+            }
+
+            if (isset($spelling[$name])) {
+                $logger->warning(sprintf(
+                    'OTLP request header configured twice with different spelling ("%s" and "%s"), the last one wins',
+                    $spelling[$name],
+                    $header,
+                ));
+            }
+            $spelling[$name] = $header;
+        }
+
+        if ($owned !== []) {
+            $logger->warning(sprintf('OTLP request headers owned by the exporter are ignored: %s', implode(', ', $owned)));
+        }
+
+        return $headers;
+    }
+
     private function prepareRequest(Message $message): Request {
         $payload = Serializer::serialize($message, ProtobufFormat::Protobuf);
         $payloadSize = strlen($payload);
@@ -351,7 +409,7 @@ abstract class OtlpGrpcExporter implements Exporter {
             $request->setHeader('grpc-accept-encoding', 'gzip');
         }
         foreach ($this->headers as $header => $value) {
-            $request->addHeader($header, $value);
+            $request->setHeader((string) $header, $value);
         }
 
         $prefix = pack('CN', +$compressed, strlen($payload));

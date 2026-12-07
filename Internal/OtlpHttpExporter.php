@@ -35,10 +35,12 @@ use function array_key_last;
 use function assert;
 use function extension_loaded;
 use function hrtime;
+use function implode;
 use function in_array;
 use function max;
 use function sprintf;
 use function strlen;
+use function strtolower;
 use function strtotime;
 use function time;
 use function trim;
@@ -53,6 +55,21 @@ use const PHP_INT_MAX;
  * @implements Exporter<T>
  */
 abstract class OtlpHttpExporter implements Exporter {
+
+    /**
+     * Headers the exporter takes over from the caller's `headers` option: `content-type` from its
+     * `format`, `user-agent` from its own identity, and `content-encoding` from its `compression`.
+     * No OTLP text names any header as non-overridable - the `Headers` option is unqualified - so
+     * this list is our own policy, justified by the wire format alone: the Content-Type MUST match
+     * the encoded payload, so a second value leaves the request without one answer.
+     *
+     * @var list<string>
+     */
+    private const OWNED_HEADERS = [
+        'content-encoding',
+        'content-type',
+        'user-agent',
+    ];
 
     private readonly HttpClient $client;
     private readonly UriInterface $endpoint;
@@ -130,7 +147,7 @@ abstract class OtlpHttpExporter implements Exporter {
         $this->endpoint = $endpoint;
         $this->format = $format;
         $this->compression = $compression;
-        $this->headers = $headers;
+        $this->headers = self::withoutOwnedHeaders($headers, $logger);
         $this->timeout = $timeout;
         $this->retryDelay = $retryDelay;
         $this->maxRetries = $maxRetries;
@@ -279,6 +296,42 @@ abstract class OtlpHttpExporter implements Exporter {
         return true;
     }
 
+    /**
+     * Drops the caller's {@see self::OWNED_HEADERS} and warns about them instead of throwing, so an
+     * existing `OTEL_EXPORTER_OTLP_HEADERS` keeps working. A caller that names one field under two
+     * spellings is reported once, and the last one wins.
+     */
+    private static function withoutOwnedHeaders(array $headers, LoggerInterface $logger): array
+    {
+        $owned = [];
+        $spelling = [];
+
+        foreach ($headers as $header => $value) {
+            $name = strtolower((string) $header);
+            if (in_array($name, self::OWNED_HEADERS, true)) {
+                $owned[] = $header;
+                unset($headers[$header]);
+
+                continue;
+            }
+
+            if (isset($spelling[$name])) {
+                $logger->warning(sprintf(
+                    'OTLP request header configured twice with different spelling ("%s" and "%s"), the last one wins',
+                    $spelling[$name],
+                    $header,
+                ));
+            }
+            $spelling[$name] = $header;
+        }
+
+        if ($owned !== []) {
+            $logger->warning(sprintf('OTLP request headers owned by the exporter are ignored: %s', implode(', ', $owned)));
+        }
+
+        return $headers;
+    }
+
     private function prepareRequest(Message $message): Request {
         $payload = Serializer::serialize($message, $this->format);
         $payloadSize = strlen($payload);
@@ -290,7 +343,7 @@ abstract class OtlpHttpExporter implements Exporter {
             $request->setHeader('content-encoding', 'gzip');
         }
         foreach ($this->headers as $header => $value) {
-            $request->addHeader($header, $value);
+            $request->setHeader((string) $header, $value);
         }
         $request->setBody($payload);
         $request->setAttribute('url.template', $this->endpoint->getPath());
@@ -324,6 +377,9 @@ abstract class OtlpHttpExporter implements Exporter {
                 }
 
                 $e = new HttpException($response->getReason(), $response->getStatus());
+
+                // OTLP §Retryable Response Codes: 408, 429, 502, 503 and 504 SHOULD be retried, "All other
+                // `4xx` or `5xx` response status codes MUST NOT be retried"; a status outside 4xx/5xx is no failure OTLP defines.
                 if ($response->getStatus() >= 400 && $response->getStatus() < 600 && !in_array($response->getStatus(), [408, 429, 502, 503, 504], true)) {
                     throw $e;
                 }
