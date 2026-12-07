@@ -230,7 +230,9 @@ abstract class OtlpGrpcExporter implements Exporter {
             $partialSuccess = $this->convertResponse($message) ?? new PartialSuccess('');
 
             $this->exported->add($count - $partialSuccess->rejectedItems, $this->attributes);
-            $this->exported->add($partialSuccess->rejectedItems, ['error.type' => 'rejected', ...$this->attributes]);
+            if ($partialSuccess->rejectedItems) {
+                $this->exported->add($partialSuccess->rejectedItems, ['error.type' => 'rejected', ...$this->attributes]);
+            }
 
             if ($partialSuccess->rejectedItems || $partialSuccess->errorMessage) {
                 $this->logger->warning('Export partial success with warnings/suggestions', ['rejected_items' => $partialSuccess->rejectedItems, 'error_message' => $partialSuccess->errorMessage]);

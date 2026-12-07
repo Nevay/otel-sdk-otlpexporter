@@ -49,7 +49,7 @@ final class OtlpGrpcLogRecordExporter extends OtlpGrpcExporter implements LogRec
             throw new InvalidArgumentException(sprintf('gRPC endpoint ("%s") must not contain path', $endpoint));
         }
 
-        $type = 'otlp_grpc_logrecord_exporter';
+        $type = 'otlp_grpc_log_exporter';
         $name ??= $type . '/' . ++self::$instanceCounter;
 
         $version = InstalledVersions::getPrettyVersion('tbachert/otel-sdk-otlpexporter');

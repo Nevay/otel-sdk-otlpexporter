@@ -45,8 +45,8 @@ final class OtlpHttpLogRecordExporter extends OtlpHttpExporter implements LogRec
         ?string $name = null,
     ) {
         $type = match ($format) {
-            ProtobufFormat::Protobuf => 'otlp_http_logrecord_exporter',
-            ProtobufFormat::Json => 'otlp_http_json_logrecord_exporter',
+            ProtobufFormat::Protobuf => 'otlp_http_log_exporter',
+            ProtobufFormat::Json => 'otlp_http_json_log_exporter',
         };
         $name ??= $type . '/' . ++self::$instanceCounter;
 

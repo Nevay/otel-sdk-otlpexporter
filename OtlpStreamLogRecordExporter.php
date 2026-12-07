@@ -27,7 +27,7 @@ final class OtlpStreamLogRecordExporter extends OtlpStreamExporter implements Lo
         LoggerInterface $logger = new NullLogger(),
         ?string $name = null,
     ) {
-        $type = 'otlp_stream_logrecord_exporter';
+        $type = 'otlp_stream_log_exporter';
         $name ??= $type . '/' . ++self::$instanceCounter;
 
         $version = InstalledVersions::getPrettyVersion('tbachert/otel-sdk-otlpexporter');
