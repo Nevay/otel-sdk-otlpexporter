@@ -86,7 +86,7 @@ final class Converter {
         $pKeyValueList = new Proto\Common\V1\KeyValueList();
         foreach ($value as $k => $v) {
             $pKeyValueList->getValues()[] = (new Proto\Common\V1\KeyValue())
-                ->setKey($k)
+                ->setKey((string) $k)
                 ->setValue(self::convertAnyValue($v));
         }
 
