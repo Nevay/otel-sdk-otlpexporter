@@ -203,7 +203,20 @@ abstract class OtlpHttpExporter implements Exporter {
         }
 
         unset($batch);
-        $request = $this->prepareRequest($payload->message);
+        try {
+            $request = $this->prepareRequest($payload->message);
+        } catch (Throwable $e) {
+            // OTLP §OTLP/HTTP Request: "If the limit is exceeded, the client MUST NOT make the request and SHOULD record the fact
+            // that the request was discarded." Nothing was sent and no answer received: no operation to measure, no status code.
+            $attributes = $this->attributes;
+            $attributes['error.type'] = $e::class;
+
+            $this->exported->add($count, $attributes);
+            $this->logger->warning('Export failure: {exception}', ['exception' => $e, ...$attributes]);
+
+            throw $e;
+        }
+
         $cancellation = $this->cancellation($cancellation);
         $cancellation = Cancellations::withTimeout($this->timeout, $cancellation);
 
