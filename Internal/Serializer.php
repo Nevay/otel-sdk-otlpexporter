@@ -25,8 +25,10 @@ final class Serializer {
                 ? $message->serializeToString(65535)
                 : $message->serializeToString(),
             // https://github.com/protocolbuffers/protobuf/pull/12707 since 4.31.
-            // https://opentelemetry.io/docs/specs/otlp/#json-protobuf-encoding requires enum fields as integers,
-            // which ALWAYS_PRINT_ENUMS_AS_INTS provides. @see https://github.com/open-telemetry/opentelemetry-php/issues/978
+            // OTLP 1.12.0 §JSON Protobuf encoding requires enum fields as integers, which
+            // ALWAYS_PRINT_ENUMS_AS_INTS provides:
+            // https://opentelemetry.io/docs/specs/otlp/#json-protobuf-encoding
+            // @see https://github.com/open-telemetry/opentelemetry-php/issues/978
             ProtobufFormat::Json => $message->serializeToJsonString(\Google\Protobuf\PrintOptions::ALWAYS_PRINT_ENUMS_AS_INTS),
         };
     }

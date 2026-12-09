@@ -206,8 +206,9 @@ abstract class OtlpHttpExporter implements Exporter {
         try {
             $request = $this->prepareRequest($payload->message);
         } catch (Throwable $e) {
-            // OTLP §OTLP/HTTP Request: "If the limit is exceeded, the client MUST NOT make the request and SHOULD record the fact
-            // that the request was discarded." Nothing was sent and no answer received: no operation to measure, no status code.
+            // OTLP 1.12.0 §OTLP/HTTP Request: "If the limit is exceeded, the client MUST NOT make the
+            // request and SHOULD record the fact that the request was discarded." Nothing was sent and no
+            // answer received: no operation to measure, no status code.
             $attributes = $this->attributes;
             $attributes['error.type'] = $e::class;
 
@@ -394,8 +395,9 @@ abstract class OtlpHttpExporter implements Exporter {
 
                 $e = new HttpException($response->getReason(), $response->getStatus());
 
-                // OTLP §Retryable Response Codes: 408, 429, 502, 503 and 504 SHOULD be retried, "All other
-                // `4xx` or `5xx` response status codes MUST NOT be retried"; a status outside 4xx/5xx is no failure OTLP defines.
+                // OTLP 1.12.0 §Retryable Response Codes: 408, 429, 502, 503 and 504 SHOULD be retried,
+                // "All other `4xx` or `5xx` response status codes MUST NOT be retried"; a status outside
+                // 4xx/5xx is no failure OTLP defines.
                 if ($response->getStatus() >= 400 && $response->getStatus() < 600 && !in_array($response->getStatus(), [408, 429, 502, 503, 504], true)) {
                     throw $e;
                 }

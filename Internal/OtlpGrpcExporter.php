@@ -216,8 +216,9 @@ abstract class OtlpGrpcExporter implements Exporter {
         try {
             $request = $this->prepareRequest($payload->message);
         } catch (Throwable $e) {
-            // OTLP §OTLP/gRPC Request: "If the limit is exceeded, the client MUST NOT make the request and SHOULD record the fact
-            // that the request was discarded." Nothing was sent and no call was made: no operation to measure, no grpc-status.
+            // OTLP 1.12.0 §OTLP/gRPC Request: "If the limit is exceeded, the client MUST NOT make the
+            // request and SHOULD record the fact that the request was discarded." Nothing was sent and no
+            // call was made: no operation to measure, no grpc-status.
             $attributes = $this->attributes;
             $attributes['error.type'] = $e::class;
 
