@@ -460,7 +460,7 @@ abstract class OtlpGrpcExporter implements Exporter {
                 $status = $trailers->hasHeader('grpc-status')
                     ? GrpcStatus::tryFrom(+$trailers->getHeader('grpc-status')) ?? GrpcStatus::Unknown
                     : match ($response->getStatus()) {
-                        // https://github.com/grpc/grpc/blob/master/doc/http-grpc-status-mapping.md
+                        // https://github.com/grpc/grpc/blob/v1.86.0/doc/http-grpc-status-mapping.md
                         400 => GrpcStatus::Internal,
                         401 => GrpcStatus::Unauthenticated,
                         403 => GrpcStatus::PermissionDenied,
