@@ -29,6 +29,10 @@ final class OtlpGrpcSpanExporter extends OtlpGrpcExporter implements SpanExporte
 
     private static int $instanceCounter = -1;
 
+    /**
+     * @param int<1, max> $maxAttempts maximum number of requests made for one export,
+     *        the first attempt included; `1` sends the batch once without any retry
+     */
     public function __construct(
         HttpClient $client,
         UriInterface $endpoint,
@@ -37,7 +41,7 @@ final class OtlpGrpcSpanExporter extends OtlpGrpcExporter implements SpanExporte
         array $headers = [],
         float $timeout = 10.,
         int $retryDelay = 5000,
-        int $maxRetries = 5,
+        int $maxAttempts = 5,
         int $maxConcurrency = PHP_INT_MAX,
         int $maxRequestBodySize = 64 * 1024 * 1024,
         int $maxResponseBodySize = 4 * 1024 * 1024,
@@ -80,7 +84,7 @@ final class OtlpGrpcSpanExporter extends OtlpGrpcExporter implements SpanExporte
             $headers,
             $timeout,
             $retryDelay,
-            $maxRetries,
+            $maxAttempts,
             $maxConcurrency,
             $maxRequestBodySize,
             $maxResponseBodySize,

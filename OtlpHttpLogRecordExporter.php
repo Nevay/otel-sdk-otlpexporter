@@ -27,6 +27,10 @@ final class OtlpHttpLogRecordExporter extends OtlpHttpExporter implements LogRec
 
     private static int $instanceCounter = -1;
 
+    /**
+     * @param int<1, max> $maxAttempts maximum number of requests made for one export,
+     *        the first attempt included; `1` sends the batch once without any retry
+     */
     public function __construct(
         HttpClient $client,
         UriInterface $endpoint,
@@ -36,7 +40,7 @@ final class OtlpHttpLogRecordExporter extends OtlpHttpExporter implements LogRec
         array $headers = [],
         float $timeout = 10.,
         int $retryDelay = 5000,
-        int $maxRetries = 5,
+        int $maxAttempts = 5,
         int $maxConcurrency = PHP_INT_MAX,
         int $maxRequestBodySize = 64 * 1024 * 1024,
         int $maxResponseBodySize = 4 * 1024 * 1024,
@@ -79,7 +83,7 @@ final class OtlpHttpLogRecordExporter extends OtlpHttpExporter implements LogRec
             $headers,
             $timeout,
             $retryDelay,
-            $maxRetries,
+            $maxAttempts,
             $maxConcurrency,
             $maxRequestBodySize,
             $maxResponseBodySize,

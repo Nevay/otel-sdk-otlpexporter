@@ -91,7 +91,7 @@ abstract class OtlpGrpcExporter implements Exporter {
     private readonly array $headers;
     private readonly float $timeout;
     private readonly int $retryDelay;
-    private readonly int $maxRetries;
+    private readonly int $maxAttempts;
     private readonly int $maxConcurrency;
     private readonly int $maxRequestBodySize;
     private readonly int $maxResponseBodySize;
@@ -123,7 +123,7 @@ abstract class OtlpGrpcExporter implements Exporter {
         array $headers,
         float $timeout,
         int $retryDelay,
-        int $maxRetries,
+        int $maxAttempts,
         int $maxConcurrency,
         int $maxRequestBodySize,
         int $maxResponseBodySize,
@@ -143,8 +143,8 @@ abstract class OtlpGrpcExporter implements Exporter {
         if ($retryDelay < 0) {
             throw new InvalidArgumentException(sprintf('Retry delay (%d) must be greater than or equal to zero', $retryDelay));
         }
-        if ($maxRetries < 0) {
-            throw new InvalidArgumentException(sprintf('Maximum retry count (%d) must be greater than or equal to zero', $maxRetries));
+        if ($maxAttempts < 1) {
+            throw new InvalidArgumentException(sprintf('Maximum attempts (%d) must be greater than zero', $maxAttempts));
         }
         if ($maxConcurrency <= 0) {
             throw new InvalidArgumentException(sprintf('Maximum concurrency (%d) must be greater than zero', $maxConcurrency));
@@ -163,7 +163,7 @@ abstract class OtlpGrpcExporter implements Exporter {
         $this->headers = self::withoutOwnedHeaders($headers, $logger);
         $this->timeout = $timeout;
         $this->retryDelay = $retryDelay;
-        $this->maxRetries = $maxRetries;
+        $this->maxAttempts = $maxAttempts;
         $this->maxConcurrency = $maxConcurrency;
         $this->maxRequestBodySize = $maxRequestBodySize;
         $this->maxResponseBodySize = $maxResponseBodySize;
@@ -441,9 +441,11 @@ abstract class OtlpGrpcExporter implements Exporter {
     }
 
     /**
-     * `maxRetries: 0` counts no attempts, so the counter never reaches zero. What bounds them is the
-     * OTLP Exporter specification's §Retry requirement: {@see self::export()} creates the export-timeout
-     * cancellation once and passes that one cancellation to every attempt and to `delay()`.
+     * `maxAttempts` counts the requests made in total, the first one included: `maxAttempts: 1` sends
+     * the batch once and never retries. The other bound on the repeats is the OTLP Exporter
+     * specification's §Retry requirement: {@see self::export()} creates the export-timeout cancellation
+     * once and passes that one cancellation to every attempt and to `delay()`, so a destination that
+     * keeps answering retryably is stopped by the export deadline as well.
      *
      * @throws HttpException
      */
@@ -452,7 +454,7 @@ abstract class OtlpGrpcExporter implements Exporter {
         $c = $cancellation;
         unset($request, $cancellation);
 
-        for ($retries = 0;;) {
+        for ($attempts = 0;;) {
             $response = null;
             try {
                 $response = $this->client->request(clone $r, $c);
@@ -491,16 +493,16 @@ abstract class OtlpGrpcExporter implements Exporter {
                 if (!$retryable) {
                     throw $e;
                 }
-                $this->logger->info('Retryable gRPC status during export {exception}', ['exception' => $e, 'status' => $status->name, 'retry' => $retries]);
+                $this->logger->info('Retryable gRPC status during export {exception}', ['exception' => $e, 'status' => $status->name, 'retry' => $attempts]);
             } catch (SocketException | Http2ConnectionException | CancelledException $e) {
-                $this->logger->info('Retryable exception during export {exception}', ['exception' => $e, 'retry' => $retries]);
+                $this->logger->info('Retryable exception during export {exception}', ['exception' => $e, 'retry' => $attempts]);
             }
 
-            if (++$retries === $this->maxRetries) {
+            if (++$attempts === $this->maxAttempts) {
                 throw $e;
             }
 
-            $delay = $this->retryDelay << $retries - 1;
+            $delay = $this->retryDelay << $attempts - 1;
             $delay = mt_rand($delay >> 1, $delay) / 1000;
             $delay = max($delay, $this->parseRetryAfter($response));
 
