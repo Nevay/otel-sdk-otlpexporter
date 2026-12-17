@@ -20,6 +20,9 @@
         "tbachert/otel-sdk-trace": "^0.1",
         "tbachert/sync": "^1.0"
     },
+    "suggest": {
+        "ext-bcmath": "OTLP JSON deserialization via the pure-PHP protobuf parser/serializer needs bccomp() for int64 values; ext-protobuf, when present, ships its own shim"
+    },
     "autoload": {
         "psr-4": {
             "Nevay\\OTelSDK\\Otlp\\": ""
