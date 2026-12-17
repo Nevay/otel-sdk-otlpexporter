@@ -32,11 +32,13 @@ use Psr\Http\Message\UriInterface;
 use Psr\Log\LoggerInterface;
 use Revolt\EventLoop;
 use Throwable;
+use function Amp\ByteStream\buffer;
 use function Amp\async;
 use function Amp\delay;
 use function array_key_last;
 use function assert;
-use function extension_loaded;
+use function explode;
+use function function_exists;
 use function hrtime;
 use function implode;
 use function in_array;
@@ -45,6 +47,7 @@ use function mt_rand;
 use function pack;
 use function preg_replace;
 use function sprintf;
+use function str_split;
 use function strlen;
 use function strtolower;
 use function strtotime;
@@ -84,10 +87,18 @@ abstract class OtlpGrpcExporter implements Exporter {
         'user-agent',
     ];
 
+    /**
+     * Neither `\inflate_add()` nor `\zstd_uncompress_add()` can cap what a single call allocates,
+     * so each iteration's input is fed to the decoder in slices of this size and the decoded bound
+     * is checked after every slice: the peak stays at the limit plus one slice's worth of
+     * expansion.
+     */
+    private const DECODE_SLICE_SIZE = 8192;
+
     private readonly HttpClient $client;
     private readonly UriInterface $endpoint;
 
-    private readonly ?string $compression;
+    private ?Compression $compression;
     private readonly array $headers;
     private readonly float $timeout;
     private readonly int $retryDelay;
@@ -102,6 +113,7 @@ abstract class OtlpGrpcExporter implements Exporter {
     private array $pending = [];
 
     private readonly string $responseClass;
+    private readonly ?string $acceptEncoding;
 
     private readonly UpDownCounterInterface $inflight;
     private readonly CounterInterface $exported;
@@ -118,7 +130,7 @@ abstract class OtlpGrpcExporter implements Exporter {
         string $responseClass,
         HttpClient $client,
         UriInterface $endpoint,
-        #[ExpectedValues(values: ['gzip', null])]
+        #[ExpectedValues(values: ['gzip', 'zstd', null])]
         ?string $compression,
         array $headers,
         float $timeout,
@@ -134,9 +146,12 @@ abstract class OtlpGrpcExporter implements Exporter {
         string $type,
         string $name,
     ) {
-        if ($compression !== null && $compression !== 'gzip') {
-            throw new InvalidArgumentException(sprintf('Compression ("%s") must be "gzip" or null', $compression));
-        }
+        $this->compression = match ($compression) {
+            null => null,
+            'gzip' => new GzipCompression(),
+            'zstd' => new ZstdCompression(),
+            default => throw new InvalidArgumentException(sprintf('Compression ("%s") must be "gzip", "zstd" or null', $compression)),
+        };
         if ($timeout < 0) {
             throw new InvalidArgumentException(sprintf('Timeout (%s) must be greater than or equal to zero', $timeout));
         }
@@ -156,10 +171,18 @@ abstract class OtlpGrpcExporter implements Exporter {
             throw new InvalidArgumentException(sprintf('Maximum response body size (%d) must be greater than or equal to zero', $maxResponseBodySize));
         }
 
+        $encodings = [];
+        if (function_exists('inflate_init')) {
+            $encodings[] = 'gzip';
+        }
+        if (function_exists('zstd_uncompress_init')) {
+            $encodings[] = 'zstd';
+        }
+
         $this->responseClass = $responseClass;
         $this->client = $client;
         $this->endpoint = $endpoint;
-        $this->compression = $compression;
+        $this->acceptEncoding = $encodings === [] ? null : implode(', ', $encodings);
         $this->headers = self::withoutOwnedHeaders($headers, $logger);
         $this->timeout = $timeout;
         $this->retryDelay = $retryDelay;
@@ -213,8 +236,11 @@ abstract class OtlpGrpcExporter implements Exporter {
         }
 
         unset($batch);
+        $body = Serializer::serialize($payload->message, ProtobufFormat::Protobuf);
+        unset($payload);
+
         try {
-            $request = $this->prepareRequest($payload->message);
+            $request = $this->prepareRequest($body);
         } catch (Throwable $e) {
             // OTLP 1.12.0 §OTLP/gRPC Request: "If the limit is exceeded, the client MUST NOT make the
             // request and SHOULD record the fact that the request was discarded." Nothing was sent and no
@@ -231,7 +257,6 @@ abstract class OtlpGrpcExporter implements Exporter {
         $cancellation = $this->cancellation($cancellation);
         $cancellation = Cancellations::withTimeout($this->timeout, $cancellation);
 
-        unset($payload);
         assert($this->semaphore->availablePermits($this->maxConcurrency), 'Export() should not be be called concurrently with other Export calls for the same exporter instance.');
         $this->semaphore->acquire(PHP_INT_MAX);
 
@@ -341,29 +366,35 @@ abstract class OtlpGrpcExporter implements Exporter {
         $buffer = substr($buffer, 5);
         $payload = '';
 
-        if ($prefix['compressed'] && $encoding !== 'identity') {
-            if (!extension_loaded('zlib')) {
-                throw new StreamException('Unsupported compression encoding, `ext-zlib` not installed');
-            }
-            $encoding = match ($encoding) {
-                'gzip' => \ZLIB_ENCODING_GZIP,
-                'deflate' => \ZLIB_ENCODING_DEFLATE,
+        // An uncompressed frame carries an identity message whatever the header says - the
+        // flag, not the encoding, decides when no coding is in play - so every frame runs the
+        // same slice-bounded loop through the Compression interface, identity included
+        $encoding = $prefix['compressed'] ? ($encoding ?? '') : 'identity';
+
+        try {
+            $compression = match (strtolower($encoding)) {
+                'identity' => new IdentityCompression(),
+                'gzip' => new GzipCompression(),
+                'zstd' => new ZstdCompression(),
                 default => throw new StreamException(sprintf('Unsupported compression encoding: %s', $encoding)),
             };
-            $context = \inflate_init($encoding);
-            do {
-                $payload .= \inflate_add($context, substr($buffer, 0, $length));
-                $length -= strlen($buffer);
-                unset($buffer);
-            } while ($length > 0 && strlen($payload) <= $limit && ($buffer = $body->read($cancellation)) !== null);
-            $payload .= \inflate_add($context, '', \ZLIB_FINISH);
-        } else {
-            do {
-                $payload .= substr($buffer, 0, $length);
-                $length -= strlen($buffer);
-                unset($buffer);
-            } while ($length > 0 && strlen($payload) <= $limit && ($buffer = $body->read($cancellation)) !== null);
+        } catch (InvalidArgumentException $e) {
+            throw new StreamException($e->getMessage(), $e->getCode(), $e);
         }
+
+        $context = $compression->uncompressInit();
+        do {
+            foreach (str_split(substr($buffer, 0, $length), self::DECODE_SLICE_SIZE) as $slice) {
+                $payload .= $compression->uncompressAdd($context, $slice);
+                if (strlen($payload) > $limit) {
+                    throw new BufferException($payload, sprintf('Buffer length limit of %d bytes exceeded', $limit));
+                }
+            }
+            $length -= strlen($buffer);
+            unset($buffer);
+        } while ($length > 0 && strlen($payload) <= $limit && ($buffer = $body->read($cancellation)) !== null);
+
+        $payload .= $compression->uncompressFinish($context);
 
         if (strlen($payload) > $limit) {
             throw new BufferException($payload, sprintf('Buffer length limit of %d bytes exceeded', $limit));
@@ -380,8 +411,7 @@ abstract class OtlpGrpcExporter implements Exporter {
      * existing `OTEL_EXPORTER_OTLP_HEADERS` keeps working. A caller that names one field under two
      * spellings is reported once, and the last one wins.
      */
-    private static function withoutOwnedHeaders(array $headers, LoggerInterface $logger): array
-    {
+    private static function withoutOwnedHeaders(array $headers, LoggerInterface $logger): array {
         $owned = [];
         $spelling = [];
 
@@ -411,19 +441,21 @@ abstract class OtlpGrpcExporter implements Exporter {
         return $headers;
     }
 
-    private function prepareRequest(Message $message): Request {
-        $payload = Serializer::serialize($message, ProtobufFormat::Protobuf);
+    private function prepareRequest(string $payload): Request {
         $payloadSize = strlen($payload);
         $request = new Request($this->endpoint, 'POST');
         /** @noinspection PhpParamsInspection */
         $request->setProtocolVersions(['2']);
         $request->setHeader('user-agent', self::userAgent());
         $request->setHeader('content-type', 'application/grpc+proto');
-        $compressed = $this->compression === 'gzip' && extension_loaded('zlib');
+        if ($this->acceptEncoding !== null) {
+            $request->setHeader('grpc-accept-encoding', $this->acceptEncoding);
+        }
+
+        $compressed = $this->compression !== null;
         if ($compressed) {
-            $payload = \gzencode($payload);
-            $request->setHeader('grpc-encoding', 'gzip');
-            $request->setHeader('grpc-accept-encoding', 'gzip');
+            $payload = $this->compression->compress($payload);
+            $request->setHeader('grpc-encoding', $this->compression->name());
         }
         foreach ($this->headers as $header => $value) {
             $request->setHeader((string) $header, $value);
@@ -490,6 +522,28 @@ abstract class OtlpGrpcExporter implements Exporter {
                 };
 
                 $e = new GrpcException($status, $trailers->getHeader('grpc-message'));
+
+                // OTEP 5321, gRPC compression (https://grpc.io/docs/guides/compression): a server that does
+                // not support a request's compression answers UNIMPLEMENTED and lists its accepted encodings
+                // in a grpc-accept-encoding response header; an UNIMPLEMENTED while the request's own
+                // encoding is listed is unrelated to compression, so downgrade only when zstd is absent.
+                if ($status === GrpcStatus::Unimplemented && $r->getHeader('grpc-encoding') === 'zstd' && !self::acceptsEncoding($response->getHeader('grpc-accept-encoding'), 'zstd')) {
+                    $this->logger->warning('Receiver rejected zstd compression with gRPC status UNIMPLEMENTED, retrying the batch with gzip; the downgrade persists for this exporter', ['exception' => $e]);
+
+                    $zstd = new ZstdCompression();
+                    $context = $zstd->uncompressInit();
+                    $body = buffer($r->getBody()->getContent());
+                    $frame = unpack('Cflag/Nlength', $body);
+                    $raw = $zstd->uncompressAdd($context, substr($body, 5, $frame['length']));
+                    $raw .= $zstd->uncompressFinish($context);
+
+                    $this->compression = new GzipCompression();
+                    $r = $this->prepareRequest($raw);
+
+                    unset($zstd, $context, $body, $frame, $raw);
+                    continue;
+                }
+
                 if (!$retryable) {
                     throw $e;
                 }
@@ -515,6 +569,23 @@ abstract class OtlpGrpcExporter implements Exporter {
 
             unset($e);
         }
+    }
+
+    /**
+     * Whether a `grpc-accept-encoding` list - a comma-separated field value - names an encoding.
+     */
+    private static function acceptsEncoding(?string $acceptEncoding, string $encoding): bool {
+        if ($acceptEncoding === null) {
+            return false;
+        }
+
+        foreach (explode(',', strtolower($acceptEncoding)) as $candidate) {
+            if (trim($candidate, " \t") === $encoding) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function parseRetryAfter(?Response $response): int {

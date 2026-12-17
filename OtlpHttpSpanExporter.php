@@ -34,7 +34,7 @@ final class OtlpHttpSpanExporter extends OtlpHttpExporter implements SpanExporte
         HttpClient $client,
         UriInterface $endpoint,
         ProtobufFormat $format = ProtobufFormat::Protobuf,
-        #[ExpectedValues(values: ['gzip', null])]
+        #[ExpectedValues(values: ['gzip', 'zstd', null])]
         ?string $compression = null,
         array $headers = [],
         float $timeout = 10.,

@@ -39,7 +39,7 @@ final class OtlpHttpMetricExporter extends OtlpHttpExporter implements MetricExp
         HttpClient $client,
         UriInterface $endpoint,
         ProtobufFormat $format = ProtobufFormat::Protobuf,
-        #[ExpectedValues(values: ['gzip', null])]
+        #[ExpectedValues(values: ['gzip', 'zstd', null])]
         ?string $compression = null,
         array $headers = [],
         float $timeout = 10.,

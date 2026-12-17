@@ -1,6 +1,8 @@
 <?php declare(strict_types=1);
 namespace Nevay\OTelSDK\Otlp\Internal;
 
+use Amp\ByteStream\BufferException;
+use Amp\ByteStream\StreamException;
 use Amp\Cancellation;
 use Amp\CancelledException;
 use Amp\CompositeCancellation;
@@ -29,16 +31,18 @@ use Psr\Http\Message\UriInterface;
 use Psr\Log\LoggerInterface;
 use Revolt\EventLoop;
 use Throwable;
+use function Amp\ByteStream\buffer;
 use function Amp\async;
 use function Amp\delay;
 use function array_key_last;
 use function assert;
-use function extension_loaded;
+use function function_exists;
 use function hrtime;
 use function implode;
 use function in_array;
 use function max;
 use function sprintf;
+use function str_split;
 use function strlen;
 use function strtolower;
 use function strtotime;
@@ -71,11 +75,23 @@ abstract class OtlpHttpExporter implements Exporter {
         'user-agent',
     ];
 
+    /**
+     * Neither `\inflate_add()` nor `\zstd_uncompress_add()` can cap what a single call allocates,
+     * so each chunk is fed to the decoder in slices of this size and the decoded bound is checked
+     * after every slice: the peak stays at the limit plus one slice's worth of expansion.
+     */
+    private const DECODE_SLICE_SIZE = 8192;
+
     private readonly HttpClient $client;
     private readonly UriInterface $endpoint;
 
     private readonly ProtobufFormat $format;
-    private readonly ?string $compression;
+
+    /**
+     * The request compression in force. Not readonly: the 415 downgrade writes it once, and the
+     * downgrade persists for the exporter's lifetime so later batches do not repeat the rejection.
+     */
+    private ?Compression $compression;
     private readonly array $headers;
     private readonly float $timeout;
     private readonly int $retryDelay;
@@ -90,6 +106,7 @@ abstract class OtlpHttpExporter implements Exporter {
     private array $pending = [];
 
     private readonly string $responseClass;
+    private readonly string $acceptEncoding;
 
     private readonly UpDownCounterInterface $inflight;
     private readonly CounterInterface $exported;
@@ -107,7 +124,7 @@ abstract class OtlpHttpExporter implements Exporter {
         HttpClient $client,
         UriInterface $endpoint,
         ProtobufFormat $format,
-        #[ExpectedValues(values: ['gzip', null])]
+        #[ExpectedValues(values: ['gzip', 'zstd', null])]
         ?string $compression,
         array $headers,
         float $timeout,
@@ -123,9 +140,12 @@ abstract class OtlpHttpExporter implements Exporter {
         string $type,
         string $name,
     ) {
-        if ($compression !== null && $compression !== 'gzip') {
-            throw new InvalidArgumentException(sprintf('Compression ("%s") must be "gzip" or null', $compression));
-        }
+        $this->compression = match ($compression) {
+            null => null,
+            'gzip' => new GzipCompression(),
+            'zstd' => new ZstdCompression(),
+            default => throw new InvalidArgumentException(sprintf('Compression ("%s") must be "gzip", "zstd" or null', $compression)),
+        };
         if ($timeout < 0) {
             throw new InvalidArgumentException(sprintf('Timeout (%s) must be greater than or equal to zero', $timeout));
         }
@@ -145,11 +165,20 @@ abstract class OtlpHttpExporter implements Exporter {
             throw new InvalidArgumentException(sprintf('Maximum response body size (%d) must be greater than or equal to zero', $maxResponseBodySize));
         }
 
+        $encodings = [];
+        if (function_exists('inflate_init')) {
+            $encodings[] = 'gzip';
+        }
+        if (function_exists('zstd_uncompress_init')) {
+            $encodings[] = 'zstd';
+        }
+        $encodings[] = 'identity';
+
         $this->responseClass = $responseClass;
         $this->client = $client;
         $this->endpoint = $endpoint;
         $this->format = $format;
-        $this->compression = $compression;
+        $this->acceptEncoding = implode(', ', $encodings);
         $this->headers = self::withoutOwnedHeaders($headers, $logger);
         $this->timeout = $timeout;
         $this->retryDelay = $retryDelay;
@@ -203,8 +232,11 @@ abstract class OtlpHttpExporter implements Exporter {
         }
 
         unset($batch);
+        $body = Serializer::serialize($payload->message, $this->format);
+        unset($payload);
+
         try {
-            $request = $this->prepareRequest($payload->message);
+            $request = $this->prepareRequest($body);
         } catch (Throwable $e) {
             // OTLP 1.12.0 §OTLP/HTTP Request: "If the limit is exceeded, the client MUST NOT make the
             // request and SHOULD record the fact that the request was discarded." Nothing was sent and no
@@ -221,7 +253,7 @@ abstract class OtlpHttpExporter implements Exporter {
         $cancellation = $this->cancellation($cancellation);
         $cancellation = Cancellations::withTimeout($this->timeout, $cancellation);
 
-        unset($payload);
+        unset($body);
         assert($this->semaphore->availablePermits($this->maxConcurrency), 'Export() should not be be called concurrently with other Export calls for the same exporter instance.');
         $this->semaphore->acquire(PHP_INT_MAX);
 
@@ -233,7 +265,7 @@ abstract class OtlpHttpExporter implements Exporter {
                 $response = $this->sendRequest($request, $cancellation);
                 unset($request);
 
-                $payload = $response->getBody()->buffer($cancellation, $this->maxResponseBodySize);
+                $payload = $this->decodeResponseBody($response, $cancellation);
                 $message = new $this->responseClass;
                 Serializer::hydrate($message, $payload, $this->format);
                 unset($payload, $cancellation);
@@ -314,12 +346,58 @@ abstract class OtlpHttpExporter implements Exporter {
     }
 
     /**
+     * @throws StreamException
+     */
+    private function decodeResponseBody(Response $response, Cancellation $cancellation): string {
+        $encoding = $response->getHeader('content-encoding') ?? 'identity';
+        $limit = $this->maxResponseBodySize;
+
+        $body = $response->getBody();
+        $payload = '';
+        $raw = 0;
+
+        try {
+            $compression = match (strtolower($encoding)) {
+                'identity' => new IdentityCompression(),
+                'gzip' => new GzipCompression(),
+                'zstd' => new ZstdCompression(),
+                default => throw new StreamException(sprintf('Unsupported compression encoding: %s', $encoding)),
+            };
+        } catch (InvalidArgumentException $e) {
+            throw new StreamException($e->getMessage(), $e->getCode(), $e);
+        }
+
+        $context = $compression->uncompressInit();
+        while (($chunk = $body->read($cancellation)) !== null) {
+            $raw += strlen($chunk);
+            if ($raw > $limit) {
+                throw new BufferException($payload, sprintf('Buffer length limit of %d bytes exceeded', $limit));
+            }
+
+            foreach (str_split($chunk, self::DECODE_SLICE_SIZE) as $slice) {
+                $payload .= $compression->uncompressAdd($context, $slice);
+                if (strlen($payload) > $limit) {
+                    throw new BufferException($payload, sprintf('Buffer length limit of %d bytes exceeded', $limit));
+                }
+            }
+            unset($chunk);
+        }
+
+        $payload .= $compression->uncompressFinish($context);
+
+        if (strlen($payload) > $limit) {
+            throw new BufferException($payload, sprintf('Buffer length limit of %d bytes exceeded', $limit));
+        }
+
+        return $payload;
+    }
+
+    /**
      * Drops the caller's {@see self::OWNED_HEADERS} and warns about them instead of throwing, so an
      * existing `OTEL_EXPORTER_OTLP_HEADERS` keeps working. A caller that names one field under two
      * spellings is reported once, and the last one wins.
      */
-    private static function withoutOwnedHeaders(array $headers, LoggerInterface $logger): array
-    {
+    private static function withoutOwnedHeaders(array $headers, LoggerInterface $logger): array {
         $owned = [];
         $spelling = [];
 
@@ -349,15 +427,15 @@ abstract class OtlpHttpExporter implements Exporter {
         return $headers;
     }
 
-    private function prepareRequest(Message $message): Request {
-        $payload = Serializer::serialize($message, $this->format);
+    private function prepareRequest(string $payload): Request {
         $payloadSize = strlen($payload);
         $request = new Request($this->endpoint, 'POST');
         $request->setHeader('user-agent', self::userAgent());
         $request->setHeader('content-type', Serializer::contentType($this->format));
-        if ($this->compression === 'gzip' && extension_loaded('zlib')) {
-            $payload = \gzencode($payload);
-            $request->setHeader('content-encoding', 'gzip');
+        $request->setHeader('accept-encoding', $this->acceptEncoding);
+        if ($this->compression) {
+            $payload = $this->compression->compress($payload);
+            $request->setHeader('content-encoding', $this->compression->name());
         }
         foreach ($this->headers as $header => $value) {
             $request->setHeader((string) $header, $value);
@@ -397,12 +475,33 @@ abstract class OtlpHttpExporter implements Exporter {
 
                 $e = new HttpException($response->getReason(), $response->getStatus());
 
+                // OTEP 5321: a receiver that does not support the request's Content-Encoding MUST
+                // reject it with 415, and an exporter using zstd MUST retry the batch once with gzip
+                // when and only when the status is 415.
+                if ($response->getStatus() === 415 && $r->getHeader('content-encoding') === 'zstd') {
+                    $this->logger->warning('Receiver rejected zstd compression with HTTP 415, retrying the batch with gzip; the downgrade persists for this exporter', ['exception' => $e]);
+
+                    $zstd = new ZstdCompression();
+                    $context = $zstd->uncompressInit();
+                    $body = buffer($r->getBody()->getContent());
+                    $raw = $zstd->uncompressAdd($context, $body);
+                    $raw .= $zstd->uncompressFinish($context);
+
+                    $this->compression = new GzipCompression();
+                    $r = $this->prepareRequest($raw);
+
+                    unset($zstd, $context, $body, $raw);
+                    continue;
+                }
+
                 // OTLP 1.12.0 §Retryable Response Codes: 408, 429, 502, 503 and 504 SHOULD be retried,
                 // "All other `4xx` or `5xx` response status codes MUST NOT be retried"; a status outside
                 // 4xx/5xx is no failure OTLP defines.
                 if ($response->getStatus() >= 400 && $response->getStatus() < 600 && !in_array($response->getStatus(), [408, 429, 502, 503, 504], true)) {
+
                     throw $e;
                 }
+
                 $this->logger->info('Retryable HTTP status during export {exception}', ['exception' => $e, 'status' => $response->getStatus(), 'retry' => $attempts]);
             } catch (SocketException | Http2ConnectionException | CancelledException $e) {
                 $this->logger->info('Retryable exception during export {exception}', ['exception' => $e, 'retry' => $attempts]);

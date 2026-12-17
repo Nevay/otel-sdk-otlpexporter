@@ -36,7 +36,7 @@ final class OtlpGrpcLogRecordExporter extends OtlpGrpcExporter implements LogRec
     public function __construct(
         HttpClient $client,
         UriInterface $endpoint,
-        #[ExpectedValues(values: ['gzip', null])]
+        #[ExpectedValues(values: ['gzip', 'zstd', null])]
         ?string $compression = null,
         array $headers = [],
         float $timeout = 10.,
