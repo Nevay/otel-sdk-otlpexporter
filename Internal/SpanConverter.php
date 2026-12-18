@@ -73,6 +73,7 @@ final class SpanConverter {
             $pSpan->setParentSpanId(Converter::spanId($span->getParentContext(), $format));
         }
         $pSpan->setName($span->getName());
+        $pSpan->setType((string) $span->getSpanType());
         $pSpan->setKind(match($span->getSpanKind()) {
             Kind::Internal => Proto\Trace\V1\Span\SpanKind::SPAN_KIND_INTERNAL,
             Kind::Client   => Proto\Trace\V1\Span\SpanKind::SPAN_KIND_CLIENT,
