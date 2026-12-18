@@ -83,12 +83,13 @@ final class SpanConverter {
         });
         $pSpan->setStartTimeUnixNano($span->getStartTimestamp());
         $pSpan->setEndTimeUnixNano($span->getEndTimestamp());
-        foreach ($span->getAttributes() as $key => $value) {
+        $attributes = $span->getAttributes();
+        foreach ($attributes->toArray() as $key => $value) {
             $pSpan->getAttributes()[] = (new Proto\Common\V1\KeyValue())
-                ->setKey($key)
+                ->setKey((string) $key)
                 ->setValue(Converter::convertAnyValue($value));
         }
-        $pSpan->setDroppedAttributesCount($span->getAttributes()->getDroppedAttributesCount());
+        $pSpan->setDroppedAttributesCount($attributes->getDroppedAttributesCount());
 
         foreach ($span->getEvents() as $event) {
             $pSpan->getEvents()[] = $pEvent = new Proto\Trace\V1\Span\Event();

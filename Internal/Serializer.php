@@ -21,7 +21,7 @@ final class Serializer {
     public static function serialize(Message $message, ProtobufFormat $format): string {
         return match ($format) {
             // https://github.com/protocolbuffers/protobuf/pull/27874 since 5.36
-            ProtobufFormat::Protobuf => ($v = phpversion('protobuf')) === false || version_compare($v, '5.36.0', '>=')
+            ProtobufFormat::Protobuf => self::protobufExtensionTakesLimit()
                 ? $message->serializeToString(65535)
                 : $message->serializeToString(),
             // https://github.com/protocolbuffers/protobuf/pull/12707 since 4.31.
@@ -31,6 +31,12 @@ final class Serializer {
             // @see https://github.com/open-telemetry/opentelemetry-php/issues/978
             ProtobufFormat::Json => $message->serializeToJsonString(\Google\Protobuf\PrintOptions::ALWAYS_PRINT_ENUMS_AS_INTS),
         };
+    }
+
+    private static function protobufExtensionTakesLimit(): bool {
+        static $takesLimit = null;
+
+        return $takesLimit ??= ($v = phpversion('protobuf')) === false || version_compare($v, '5.36.0', '>=');
     }
 
     public static function hydrate(Message $message, string $payload, ProtobufFormat $format): void {

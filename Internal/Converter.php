@@ -68,7 +68,9 @@ final class Converter {
     }
 
     private static function isUtf8(string $value): bool {
-        return extension_loaded('mbstring')
+        static $hasMbstring = null;
+
+        return ($hasMbstring ??= extension_loaded('mbstring'))
             ? \mb_check_encoding($value, 'UTF-8')
             : (bool) preg_match('//u', $value);
     }
