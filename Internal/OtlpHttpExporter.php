@@ -266,7 +266,7 @@ abstract class OtlpHttpExporter implements Exporter {
                 unset($request);
 
                 $payload = $this->decodeResponseBody($response, $cancellation);
-                $message = new $this->responseClass;
+                $message = new $this->responseClass();
                 Serializer::hydrate($message, $payload, $this->format);
                 unset($payload, $cancellation);
 

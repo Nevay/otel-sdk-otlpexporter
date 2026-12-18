@@ -269,7 +269,7 @@ abstract class OtlpGrpcExporter implements Exporter {
                 unset($request);
 
                 $payload = self::decodeGrpcStream($response->getBody(), $response->getHeader('grpc-encoding'), $cancellation, $this->maxResponseBodySize);
-                $message = new $this->responseClass;
+                $message = new $this->responseClass();
                 Serializer::hydrate($message, $payload, ProtobufFormat::Protobuf);
                 unset($payload, $cancellation);
 
