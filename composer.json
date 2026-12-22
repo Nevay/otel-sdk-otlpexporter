@@ -10,7 +10,7 @@
         "amphp/byte-stream": "^2.0",
         "amphp/http-client": "^5.0",
         "google/protobuf": "^4.31 || ^5.34",
-        "open-telemetry/api": "^1.0",
+        "open-telemetry/api": "^1.0 <1.15",
         "open-telemetry/gen-otlp-protobuf": "^1.12",
         "psr/log": "^1 || ^2 || ^3",
         "revolt/event-loop": "^1.0",
